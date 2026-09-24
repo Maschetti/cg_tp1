@@ -40,18 +40,21 @@ clique no Finder ou arrastando para `/Applications`.
 
 ## 2. Windows
 
-Rode isto no **Prompt de Comando** ou **PowerShell** em uma maquina
-Windows:
+No **PowerShell**, rode:
 
-```bat
+```powershell
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 pip install pyinstaller
 
-pyinstaller --noconfirm --onefile --windowed --name "CG_TP1" ^
-  --distpath dist\windows --workpath build\windows --specpath build\windows ^
-  main.py
+pyinstaller --noconfirm --onefile --windowed --name "CG_TP1" --distpath dist\windows --workpath build\windows --specpath build\windows main.py
+```
+
+O mesmo comando funciona no **Prompt de Comando (`cmd.exe`)**:
+
+```bat
+pyinstaller --noconfirm --onefile --windowed --name "CG_TP1" --distpath dist\windows --workpath build\windows --specpath build\windows main.py
 ```
 
 Gera `dist\windows\CG_TP1.exe` — um unico arquivo `.exe` portatil, basta
