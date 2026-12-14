@@ -1,4 +1,5 @@
-"""Gerencia os objetos da area de desenho, transformacoes e renderizacao com Antialiasing."""
+"""Gerencia os objetos da area de desenho, transformacoes, antialiasing e exportacao PNG."""
+from datetime import datetime
 import math
 import pygame
 
@@ -35,7 +36,7 @@ GIZMO_KEYS = CORNER_NAMES + ("rotate",)
 MODE_DESCRIPTIONS = {
     MODE_POINT: "Ponto: clique para posicionar.",
     MODE_LINE: "Reta: clique 1 = inicio, clique 2 = fim.",
-    MODE_POLYGON: "Poligono: clique para adicionar vertices, botao direito fecha.",
+    MODE_POLYGON: "Poligono: clique para adicionar vertices, botao direito ou 'Fechar poligono' fecha.",
     MODE_CIRCLE: "Circulo: clique 1 = centro, clique 2 = raio.",
     MODE_SELECT: (
         "Selecionar: clique num objeto ou arraste uma regiao. "
@@ -58,8 +59,8 @@ class Scene:
 
         # Configuracoes de Antialiasing
         self.aa_mode = AA_NONE
-        self.ssaa_factor = 2       # 2x2, 3x3, 4x4, 8x8
-        self.area_width = 1.5      # Espessura da linha/borda (0.5 a 4.0 px)
+        self.ssaa_factor = 2       # 2x2, 3x3, 4x4, 6x6, 8x8
+        self.area_width = 1.5      # Espessura da linha/borda (0.5 a 5.0 px)
 
         # selecao por regiao retangular
         self.select_start = None
@@ -83,8 +84,10 @@ class Scene:
         self.mouse_pos = None
 
     def set_mode(self, mode):
-        self.pending_points = []
+        if mode != self.mode:
+            self.pending_points = []
         self.mode = mode
+        self.status_text = ""
 
     def set_line_algorithm(self, name):
         self.line_algorithm = name
@@ -102,7 +105,7 @@ class Scene:
         self.ssaa_factor = levels[new_idx]
 
     def adjust_area_width(self, delta):
-        self.area_width = round(max(0.5, min(5.0, self.area_width + delta)), 1)
+        self.area_width = round(max(0.5, min(5.0, self.area_width + delta)), 2)
 
     def set_clip_algorithm(self, name):
         self.clip_algorithm = name
@@ -125,10 +128,39 @@ class Scene:
     def finish_polygon(self):
         if len(self.pending_points) >= 3:
             self.shapes.append(Polygon(self.pending_points))
-        self.pending_points = []
+            self.status_text = f"Poligono criado ({len(self.pending_points)} vertices)"
+            self.pending_points = []
+        elif len(self.pending_points) > 0:
+            self.status_text = "Precisa de pelo menos 3 vertices para fechar!"
+        else:
+            self.status_text = "Nenhum vertice pendente para fechar."
+
+    def export_png(self, filename=None):
+        """Renderiza a cena limpa (sem UI/gizmo) e exporta para PNG."""
+        if filename is None:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"cena_{stamp}.png"
+
+        export_surf = pygame.Surface((self.canvas_rect.width, self.canvas_rect.height))
+        export_surf.fill((18, 18, 22))
+
+        old_selected = [s.selected for s in self.shapes]
+        old_gizmo = self.gizmo_points
+        for s in self.shapes:
+            s.selected = False
+        self.gizmo_points = None
+
+        self.draw(export_surf, font=None, draw_grid=False)
+
+        for s, sel in zip(self.shapes, old_selected):
+            s.selected = sel
+        self.gizmo_points = old_gizmo
+
+        pygame.image.save(export_surf, filename)
+        self.status_text = f"Imagem exportada: {filename}"
 
     # ------------------------------------------------------------------
-    # Selecao e Gizmo (inalterados)
+    # Selecao e Gizmo
     # ------------------------------------------------------------------
     def selected_shapes(self):
         return [s for s in self.shapes if s.selected]
@@ -240,7 +272,7 @@ class Scene:
         return None
 
     # ------------------------------------------------------------------
-    # Eventos de mouse (inalterados)
+    # Eventos de mouse
     # ------------------------------------------------------------------
     def handle_mouse_down(self, pos, button):
         self.select_start = None
@@ -269,6 +301,7 @@ class Scene:
 
         if self.mode == MODE_POLYGON and button == 1:
             self.pending_points.append([x, y])
+            self.status_text = f"Vertices marcados: {len(self.pending_points)}"
             return
         if self.mode == MODE_POLYGON and button == 3:
             self.finish_polygon()
@@ -451,7 +484,6 @@ class Scene:
                 surface.set_at((int(x), int(y)), color)
 
     def _plot_aa(self, surface, weighted_points, color):
-        """Aplica alpha blending para tuplas (x, y, alpha) sobre o surface."""
         canvas = self.canvas_rect
         r_fg, g_fg, b_fg = color[:3]
         for x, y, alpha in weighted_points:
@@ -515,8 +547,9 @@ class Scene:
             for gy in range(r.top, r.bottom, spacing):
                 surface.set_at((gx, gy), color)
 
-    def draw(self, surface, font=None):
-        self._draw_grid(surface)
+    def draw(self, surface, font=None, draw_grid=True):
+        if draw_grid:
+            self._draw_grid(surface)
 
         for shape in self.shapes:
             color = (255, 90, 90) if shape.selected else shape.color
@@ -524,7 +557,6 @@ class Scene:
                 if self.clip_rect and not self.clip_rect.collidepoint(shape.points[0]):
                     continue
                 if self.aa_mode != AA_NONE:
-                    # Ponto suavizado via amostragem por area
                     pts = area_sample_circle(shape.points[0][0], shape.points[0][1], 2.0, line_width=2.5)
                     self._plot_aa(surface, pts, color)
                 else:
@@ -534,7 +566,6 @@ class Scene:
             elif shape.kind == "polygon":
                 pts = shape.points
                 n = len(pts)
-                # Acumula cobertura maxima por pixel para evitar soma dupla nos vertices
                 if self.aa_mode != AA_NONE:
                     poly_coverage = {}
                     for i in range(n):
