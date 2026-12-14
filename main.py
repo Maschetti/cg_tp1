@@ -6,7 +6,7 @@ import pygame
 from src.scene import (
     Scene,
     MODE_POINT, MODE_LINE, MODE_POLYGON, MODE_CIRCLE, MODE_SELECT, MODE_CLIP,
-    AA_NONE, AA_SUPERSAMPLING, AA_AREA,
+    AA_NONE, AA_SUPERSAMPLING, AA_AREA, CANVAS_BG,
 )
 from src.ui import Button
 from src.transform import mat_reflect
@@ -47,6 +47,10 @@ def build_panel(scene):
     y += 2
     finish_btn = Button((px, y, pw, 25), "Fechar poligono", scene.finish_polygon)
     buttons.append(finish_btn)
+    y += 28
+
+    fill_btn = Button((px, y, pw, 24), "Preencher poligonos", scene.toggle_fill)
+    buttons.append(fill_btn)
     y += 32
 
     # Algoritmos base de reta
@@ -141,6 +145,7 @@ def build_panel(scene):
         ssaa_info,
         area_info,
         list(zip(clip_algo_btn_objs, [a for _, a in clip_algo_buttons])),
+        fill_btn,
     )
 
 
@@ -160,6 +165,7 @@ def main():
         ssaa_info,
         area_info,
         clip_algo_buttons,
+        fill_btn,
     ) = build_panel(scene)
 
     running = True
@@ -195,12 +201,13 @@ def main():
             btn.active = scene.aa_mode == aa_m
         for btn, algo in clip_algo_buttons:
             btn.active = scene.clip_algorithm == algo
+        fill_btn.active = scene.fill_polygons
 
         ssaa_info.label = f"Grade: {scene.ssaa_factor}x{scene.ssaa_factor}"
         area_info.label = f"Espess.: {scene.area_width:.2f}px"
 
         screen.fill(BG_COLOR)
-        pygame.draw.rect(screen, (18, 18, 22), CANVAS_RECT)
+        pygame.draw.rect(screen, CANVAS_BG, CANVAS_RECT)
         scene.draw(screen, font)
 
         pygame.draw.rect(screen, PANEL_COLOR, (CANVAS_RECT.right, 0, PANEL_WIDTH, HEIGHT))

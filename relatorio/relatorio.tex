@@ -1,0 +1,498 @@
+% =====================================================================
+%  Documento técnico -- Trabalho Prático de Computação Gráfica
+%  Compilar:  pdflatex relatorio.tex  (2x)   ou   latexmk -pdf relatorio.tex
+%  Os números das tabelas vêm de resultados.tex, gerado por benchmark.py:
+%      py relatorio/benchmark.py        (a partir da raiz do projeto)
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figuras/}}
+\input{resultados}
+
+% Ajuste aqui os dados de capa
+\newcommand{\disciplina}{Computação Gráfica}
+\newcommand{\trabalho}{Trabalho Prático -- Rasterização, Transformações, Recorte e Antialiasing}
+
+\floatname{algorithm}{Algoritmo}
+\renewcommand{\algorithmicrequire}{\textbf{Entrada:}}
+\renewcommand{\algorithmicensure}{\textbf{Saída:}}
+\algrenewcommand\algorithmicloop{\textbf{repita}}
+\algrenewcommand\algorithmicend{\textbf{fim}}
+
+\title{\textbf{\trabalho}\\[4pt]\large Documento técnico -- \disciplina}
+\author{Fernando Valle Gusmão \and Mateus Viana Maschietto}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este documento resume os algoritmos implementados em um editor gráfico 2D
+interativo escrito em Python (\texttt{pygame-ce}) e compara seu comportamento
+com medições feitas sobre o próprio código. Foram implementados a rasterização
+de retas (DDA e Bresenham), a rasterização de circunferências (Bresenham), o
+preenchimento de polígonos por varredura (\emph{scanline}), as transformações
+geométricas 2D em coordenadas homogêneas, o recorte de segmentos
+(Cohen--Sutherland e Liang--Barsky) e duas técnicas de antialiasing
+(superamostragem e amostragem por área). Retas, circunferências e polígonos
+são rasterizados pixel a pixel pelos algoritmos descritos aqui. A biblioteca
+gráfica só é usada para a janela, a interface e os pequenos marcadores de
+pontos e vértices.
+\end{abstract}
+
+% =====================================================================
+\section{Visão geral do sistema}
+% =====================================================================
+
+A aplicação é organizada em módulos independentes, de modo que cada algoritmo
+pode ser testado isoladamente:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Módulo} & \textbf{Responsabilidade} \\
+\midrule
+\texttt{src/rasterize.py}    & DDA, Bresenham (reta e circunferência), \emph{scanline} \\
+\texttt{src/transform.py}    & Matrizes homogêneas $3\times3$: translação, escala, rotação, reflexão \\
+\texttt{src/clip.py}         & Cohen--Sutherland e Liang--Barsky \\
+\texttt{src/antialiasing.py} & Superamostragem (SSAA) e amostragem por área \\
+\texttt{src/geometry.py}     & Ponto, reta, polígono, círculo; teste de seleção (\emph{hit test}) \\
+\texttt{src/scene.py}        & Estado da cena, interação com o mouse, composição alfa \\
+\texttt{main.py}             & Janela, painel de controle e laço de eventos \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Cada função de rasterização recebe coordenadas reais e devolve a lista de
+pixels inteiros $(x,y)$ a acender. As funções de antialiasing devolvem triplas
+$(x,y,\alpha)$, em que $\alpha\in[0,1]$ é a cobertura do pixel. A cena escolhe o
+algoritmo ativo (DDA/Bresenham, recorte, modo de antialiasing) a partir do
+painel lateral, e a troca vale imediatamente para todas as formas já desenhadas.
+
+% =====================================================================
+\section{Algoritmos implementados}
+% =====================================================================
+
+\subsection{Rasterização de retas}
+
+\paragraph{DDA (\emph{Digital Differential Analyzer}).}
+Com extremos arredondados $(x_0,y_0)$ e $(x_1,y_1)$, toma-se
+$n=\max(|\Delta x|,|\Delta y|)$ passos e incrementos constantes
+\begin{equation}
+  x_{k+1} = x_k + \frac{\Delta x}{n},\qquad
+  y_{k+1} = y_k + \frac{\Delta y}{n},
+\end{equation}
+acendendo $(\operatorname{round}(x_k),\operatorname{round}(y_k))$. Um dos
+incrementos vale sempre $\pm1$, o que garante um pixel por coluna (ou linha) no
+eixo dominante. O custo é $O(n)$, mas cada passo faz somas e arredondamentos em
+ponto flutuante, e o erro de representação se acumula ao longo da reta.
+
+\paragraph{Bresenham.}
+Usa apenas aritmética inteira. A implementação segue a forma generalizada,
+válida para os oito octantes sem casos especiais: mantém-se o erro
+$e=\Delta x-|\Delta y|$ e, a cada passo, avalia-se $2e$ contra os dois limiares
+(Algoritmo~\ref{alg:bres}). Não há divisões nem arredondamentos: o erro
+inteiro decide se o passo avança em $x$, em $y$ ou nos dois.
+
+\begin{algorithm}[H]
+\caption{Bresenham generalizado (\texttt{bresenham\_line})}\label{alg:bres}
+\begin{algorithmic}[1]
+\Require extremos inteiros $(x_0,y_0)$, $(x_1,y_1)$
+\State $d_x \gets |x_1-x_0|$;\; $d_y \gets -|y_1-y_0|$;\; $s_x,s_y \gets \operatorname{sinal}$ dos deslocamentos
+\State $e \gets d_x + d_y$;\; $(x,y)\gets(x_0,y_0)$
+\Loop
+  \State acende $(x,y)$; \textbf{se} $(x,y)=(x_1,y_1)$ \textbf{então} pare
+  \State $e_2 \gets 2e$
+  \State \textbf{se} $e_2 \ge d_y$ \textbf{então} $e \gets e + d_y$;\; $x \gets x + s_x$
+  \State \textbf{se} $e_2 \le d_x$ \textbf{então} $e \gets e + d_x$;\; $y \gets y + s_y$
+\EndLoop
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Rasterização de circunferências (Bresenham)}
+
+Explora a simetria de oito octantes: calcula-se apenas o arco de $x=0$ até
+$x=y$ e cada ponto $(x,y)$ gera os oito pixels $(c_x\pm x,c_y\pm y)$ e
+$(c_x\pm y,c_y\pm x)$. A variável de decisão começa em $d=3-2r$ e é atualizada
+incrementalmente:
+\begin{equation}
+  d \gets
+  \begin{cases}
+    d + 4x + 6, & d<0 \quad(\text{mantém } y)\\
+    d + 4(x-y) + 10, & d\ge 0 \quad(y\gets y-1)
+  \end{cases}
+  \qquad x\gets x+1.
+\end{equation}
+Os pixels são guardados em um conjunto para eliminar duplicatas nas
+fronteiras entre octantes (por exemplo, em $x=0$ e em $x=y$).
+
+\subsection{Preenchimento de polígonos por varredura}
+
+Para cada linha $y$ entre $\lfloor y_{\min}\rfloor$ e $\lceil y_{\max}\rceil$,
+amostra-se no centro do pixel, $y_c=y+0{,}5$. Calculam-se as interseções de
+$y_c$ com cada aresta não horizontal, usando o intervalo semiaberto
+$y_i\le y_c<y_{i+1}$ para não contar duas vezes um vértice compartilhado.
+As interseções são ordenadas e preenchem-se os pixels cujos centros caem entre
+os pares $(1^{\mathrm a},2^{\mathrm a}),(3^{\mathrm a},4^{\mathrm a}),\dots$
+(regra par--ímpar). Com isso, polígonos côncavos e autointersectantes são
+tratados corretamente.
+
+\subsection{Transformações geométricas 2D}
+
+Todas as transformações são matrizes $3\times3$ em coordenadas homogêneas,
+aplicadas a cada vértice por $\mathbf{p}'=M\,\mathbf{p}$:
+\begin{equation}
+T=\begin{bmatrix}1&0&t_x\\0&1&t_y\\0&0&1\end{bmatrix},\;
+S=\begin{bmatrix}s_x&0&0\\0&s_y&0\\0&0&1\end{bmatrix},\;
+R=\begin{bmatrix}\cos\theta&-\sin\theta&0\\\sin\theta&\cos\theta&0\\0&0&1\end{bmatrix},\;
+F_x=\begin{bmatrix}1&0&0\\0&-1&0\\0&0&1\end{bmatrix}.
+\end{equation}
+Escala, rotação e reflexão são feitas em torno do centro da seleção $(c_x,c_y)$
+pela composição $M = T(c_x,c_y)\,B\,T(-c_x,-c_y)$, com $B\in\{S,R,F\}$. Na
+interface, a translação, a rotação e a escala são controladas por arrasto
+(\emph{gizmo} com alças nos cantos e uma alça de rotação), e a reflexão
+(eixos $x$, $y$ ou origem) por botões. Durante o arrasto, a matriz é sempre
+aplicada sobre uma cópia dos vértices tirada no início do gesto, e não de forma
+acumulada a cada quadro, o que evita a deriva numérica. Como o círculo é
+armazenado como centro e raio, o centro é transformado pela matriz e o raio é
+multiplicado por $\sqrt{|s_x s_y|}$.
+
+\subsection{Recorte de segmentos}
+
+\paragraph{Cohen--Sutherland.}
+Cada extremo recebe um código de 4 bits (esquerda, direita, topo, base) em
+relação à janela $[x_{\min},x_{\max}]\times[y_{\min},y_{\max}]$. Se os dois
+códigos são nulos, o segmento é aceito trivialmente. Se o E lógico dos códigos
+é não nulo, ele é rejeitado trivialmente. Nos demais casos, um extremo externo
+é movido para a interseção com a fronteira indicada por seu código e o teste
+se repete, com no máximo quatro iterações.
+
+\paragraph{Liang--Barsky.}
+Usa a forma paramétrica $\mathbf{p}(u)=\mathbf{p}_0+u\,\Delta\mathbf{p}$,
+$u\in[0,1]$. Para as quatro fronteiras definem-se
+\begin{equation}
+p=(-\Delta x,\;\Delta x,\;-\Delta y,\;\Delta y),\qquad
+q=(x_0-x_{\min},\;x_{\max}-x_0,\;y_0-y_{\min},\;y_{\max}-y_0).
+\end{equation}
+Para cada $k$ com $p_k\ne0$, $u=q_k/p_k$ atualiza $u_0=\max(u_0,u)$ se
+$p_k<0$ (entrada) ou $u_1=\min(u_1,u)$ se $p_k>0$ (saída). O segmento é
+rejeitado se $u_0>u_1$, ou se $p_k=0$ e $q_k<0$ (paralelo e fora). Os novos
+extremos são calculados uma única vez, no fim.
+
+Na aplicação, o recorte é aplicado às retas e às arestas dos polígonos. Pontos e
+pixels de preenchimento são filtrados pelo retângulo da janela.
+
+\subsection{Antialiasing}
+
+Nos dois métodos o resultado é composto com o fundo por mistura alfa,
+$C=\alpha\,C_{\text{traço}}+(1-\alpha)\,C_{\text{fundo}}$. Nas arestas de
+polígonos que se sobrepõem em um mesmo pixel prevalece a maior cobertura, o que
+evita escurecer os vértices.
+
+\paragraph{Superamostragem (SSAA $N\times N$).}
+A reta (ou circunferência) é rasterizada pelo algoritmo base (DDA ou Bresenham)
+em uma grade $N$ vezes mais fina, com deslocamento de $\lfloor N/2\rfloor$ para
+centralizar no pixel. Um traço de um subpixel cobriria só $1/N$ de cada pixel e
+ficaria claro demais, por isso ele é dilatado por um disco de raio
+$\approx N/2$, o que equivale a uma espessura de cerca de 1 pixel real. A
+cobertura de cada pixel é a fração de subpixels acesos:
+$\alpha=\#\{\text{subpixels acesos}\}/N^2$, com $N\in\{2,3,4,6,8\}$ escolhido
+na interface.
+
+\paragraph{Amostragem por área.}
+Para cada pixel da caixa envolvente (com margem), calcula-se a distância $d$ de
+seu centro ao segmento (projeção com $t$ limitado a $[0,1]$) ou, no caso do
+círculo, $d=\bigl|\,\|\mathbf{p}-\mathbf{c}\|-r\,\bigr|$. A cobertura é uma
+aproximação suave da área do pixel dentro de um traço de meia-largura $w/2$,
+com filtro de raio $f=0{,}75$:
+\begin{equation}
+\alpha(d)=\operatorname{smoothstep}\!\left(\frac{(w/2+f)-d}{2f}\right),\qquad
+\operatorname{smoothstep}(t)=t^2(3-2t),\; t\in[0,1].
+\end{equation}
+A espessura $w$ é ajustável de 0,5 a 5\,px. Ao contrário do SSAA, $\alpha$ varia
+de forma contínua e não depende de um algoritmo base.
+
+% =====================================================================
+\section{Metodologia experimental}
+% =====================================================================
+
+As medições foram feitas pelo script \texttt{relatorio/benchmark.py}, que
+importa os mesmos módulos usados pela aplicação e gera automaticamente as
+tabelas deste documento e as figuras ampliadas (cada pixel virou um quadrado de
+$10\times10$). Os tempos são o melhor de três repetições, em microssegundos por
+chamada, com CPython \pyver{} sem aceleração (sem NumPy nem JIT). Eles medem só
+o cálculo dos pixels, sem o envio para a tela. A semente aleatória é fixa (42),
+então os conjuntos de entrada são reprodutíveis. Os tempos absolutos dependem
+da máquina e variam alguns por cento entre execuções, por isso as conclusões
+se apoiam nas razões entre algoritmos.
+
+% =====================================================================
+\section{Resultados e análise comparativa}
+% =====================================================================
+
+\subsection{DDA $\times$ Bresenham}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.62\textwidth}\centering
+  \includegraphics[width=\linewidth]{retas_dda_bresenham.png}
+  \caption{DDA (azul) e Bresenham (vermelho), mesmo segmento.}
+\end{subfigure}\hfill
+\begin{subfigure}{0.36\textwidth}\centering
+  \includegraphics[width=\linewidth]{retas_diferenca.png}
+  \caption{Divergências: cinza = comum; azul = só DDA; vermelho = só Bresenham.}
+\end{subfigure}
+\caption{Comparação visual das retas (ampliação $10\times$).}
+\label{fig:retas}
+\end{figure}
+
+Em \nLinhas{} segmentos aleatórios (média de \pxMedio{} pixels cada), os dois
+algoritmos produziram sempre o mesmo número de pixels (\mesmoTamanho\% dos
+casos), já que ambos dão um passo por unidade do eixo dominante. Eles diferem
+em \retasDiferentes\% dos segmentos, mas apenas em \pxDiferentes\% dos pixels.
+O desvio perpendicular máximo em relação à reta ideal foi de
+\desvioDDA{}\,px no DDA e \desvioBres{}\,px no Bresenham, ou seja, os dois
+ficam dentro do limite teórico de meio pixel.
+
+As divergências aparecem apenas nos \emph{empates}, quando a reta ideal passa
+exatamente entre dois pixels. O \texttt{round()} do Python arredonda metades
+para o par mais próximo, então o DDA desempata alternando para cima e para
+baixo. O Bresenham desempata sempre para o mesmo lado ($e_2\ge d_y$). A
+Figura~\ref{fig:retas}b mostra esse padrão em um segmento com
+\pxDiffFigura{} pixels divergentes. Visualmente, as duas retas têm qualidade
+equivalente.
+
+\begin{table}[H]
+\centering
+\caption{Tempo médio por reta em função do comprimento ($\mu$s).}
+\label{tab:retas}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Comprimento (px) & DDA & Bresenham & DDA / Bresenham \\
+\midrule
+\tabelaComprimento
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os dois são $O(n)$ no comprimento (Tabela~\ref{tab:retas}). Nas retas
+aleatórias os tempos foram de \tDDA{}\,$\mu$s (DDA) e \tBres{}\,$\mu$s
+(Bresenham), razão \razaoRetas. Em retas longas, essa diferença tem a mesma
+ordem da variação entre execuções, e o Bresenham só se destaca com clareza nas
+retas curtas. A vantagem é bem menor do que a esperada em C, porque no CPython o custo é dominado pela interpretação de cada
+iteração e pela inserção na lista, não pela diferença entre somar inteiros e
+somar números de ponto flutuante. Em retas muito curtas, o custo fixo de
+preparação pesa mais no DDA, que faz duas divisões.
+
+\subsection{Circunferência e preenchimento}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{circulo_scanline.png}
+\caption{Circunferência de Bresenham ($r=14$) e polígono côncavo preenchido
+por \emph{scanline} (cinza) com contorno Bresenham. Os poucos pixels brancos
+ou cinza junto à borda não são falhas do preenchimento: o contorno é
+rasterizado à parte, a partir dos vértices arredondados, enquanto o
+preenchimento testa o centro de cada pixel contra o polígono exato.}
+\label{fig:circ}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\begin{minipage}[t]{0.44\textwidth}\centering
+\caption{Circunferência de Bresenham.}\label{tab:circ}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+$r$ & Pixels & $2\pi r$ & $\mu$s \\
+\midrule
+\tabelaCirculo
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.54\textwidth}\centering
+\caption{\emph{Scanline} em polígonos regulares.}\label{tab:fill}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+Lados & $r$ & Pixels & Área & Erro (\%) & ms \\
+\midrule
+\tabelaScanline
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+O número de pixels da circunferência fica em $\approx 0{,}9\cdot 2\pi r$
+($4\sqrt2\,r$ para um traço conexo pelos oito vizinhos), e o tempo cresce
+linearmente com $r$ (Tabela~\ref{tab:circ}). Graças à simetria, só $1/8$ do
+arco é calculado.
+
+No preenchimento, a contagem de pixels coincide com a área analítica do
+polígono com erro abaixo de 0,03\% (Tabela~\ref{tab:fill}), o que confirma que a
+amostragem no centro do pixel com intervalos semiabertos não deixa buracos nem
+pinta pixels duas vezes. O custo é $O(\text{área} + \text{linhas}\times
+\text{arestas})$ e, na prática, é dominado pela área: triplicar o raio do
+octógono multiplica a área por 9 e o tempo cresce na mesma ordem.
+
+\subsection{Cohen--Sutherland $\times$ Liang--Barsky}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{recorte.png}
+\caption{Recorte de segmentos: original (cinza), parte visível (vermelho) e
+janela (laranja tracejado).}
+\label{fig:clip}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Tempo médio por segmento ($\mu$s), 5000 segmentos por cenário.}
+\label{tab:clip}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Cenário & Cohen--Sutherland & Liang--Barsky & CS / LB \\
+\midrule
+\tabelaRecorte
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os dois algoritmos produziram o mesmo resultado em todos os 20\,000 segmentos
+testados (\clipDivergencias{} divergências de aceite/rejeição), com diferença
+máxima de \clipErroMax{}\,px nas coordenadas recortadas, que é apenas erro de
+arredondamento. A diferença está no custo, que depende do cenário
+(Tabela~\ref{tab:clip}):
+\begin{itemize}
+  \item \textbf{Aceite ou rejeição trivial:} o Cohen--Sutherland é mais
+        rápido, pois resolve o caso só com comparações e operações de bits,
+        sem nenhuma divisão. O Liang--Barsky sempre percorre as quatro
+        fronteiras e calcula até quatro divisões $q_k/p_k$.
+  \item \textbf{Segmentos que cruzam a janela:} o Liang--Barsky é mais
+        rápido. O Cohen--Sutherland pode precisar de várias iterações,
+        cada uma calculando uma interseção e recodificando o extremo, inclusive
+        interseções com fronteiras estendidas que depois são descartadas. O
+        Liang--Barsky calcula os extremos finais uma única vez.
+\end{itemize}
+Em uma cena típica do editor, a maior parte dos segmentos está toda dentro ou
+toda fora da janela, e por isso o Cohen--Sutherland leva ligeira vantagem no
+cenário aleatório. Quando muitos segmentos atravessam a janela, o Liang--Barsky
+é a melhor escolha.
+
+\subsection{Antialiasing}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.19\textwidth}\centering
+  \includegraphics[width=\linewidth]{aa_none.png}\caption{Sem AA}\end{subfigure}\hfill
+\begin{subfigure}{0.19\textwidth}\centering
+  \includegraphics[width=\linewidth]{aa_ssaa2.png}\caption{SSAA $2\times2$}\end{subfigure}\hfill
+\begin{subfigure}{0.19\textwidth}\centering
+  \includegraphics[width=\linewidth]{aa_ssaa4.png}\caption{SSAA $4\times4$}\end{subfigure}\hfill
+\begin{subfigure}{0.19\textwidth}\centering
+  \includegraphics[width=\linewidth]{aa_ssaa8.png}\caption{SSAA $8\times8$}\end{subfigure}\hfill
+\begin{subfigure}{0.19\textwidth}\centering
+  \includegraphics[width=\linewidth]{aa_area.png}\caption{Área (1\,px)}\end{subfigure}
+
+\vspace{4pt}
+\begin{subfigure}{0.8\textwidth}\centering
+  \includegraphics[width=\linewidth]{aa_circulo.png}
+  \caption{Circunferência: sem AA, SSAA $4\times4$ e amostragem por área.}
+\end{subfigure}
+\caption{Efeito do antialiasing (ampliação $10\times$).}
+\label{fig:aa}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\begin{minipage}[t]{0.58\textwidth}\centering
+\caption{Custo por reta (100 retas aleatórias).}\label{tab:aa}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Método & $\mu$s & Pixels & Custo rel. \\
+\midrule
+\tabelaAA
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.38\textwidth}\centering
+\caption{Reta de 400\,px: custo (ms) por inclinação.}\label{tab:incl}
+\begin{tabular}{@{}rrr@{}}
+\toprule
+Ângulo & Área & SSAA $4\times4$ \\
+\midrule
+\tabelaInclinacao
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\paragraph{Qualidade.}
+Sem antialiasing, o efeito de escada é evidente (Figura~\ref{fig:aa}a). Com o
+SSAA, as bordas ganham tons intermediários, mas a cobertura só assume $N^2+1$
+níveis: com $2\times2$ há apenas 5 tons, e o serrilhado continua visível em
+inclinações próximas de $45^\circ$. A partir de $4\times4$ (17 níveis) a
+melhora visual é clara, e $8\times8$ acrescenta pouco. A amostragem por área
+produz $\alpha$ contínuo e o traço mais uniforme, com espessura independente
+da inclinação, e permite controlar essa espessura. Um efeito colateral
+observado: com a dilatação de raio $\lfloor N/2\rfloor$, as grades $2\times2$
+e $3\times3$ usam o mesmo disco, e o traço em $3\times3$ fica relativamente
+mais fino (menos pixels na Tabela~\ref{tab:aa}).
+
+\paragraph{Custo.}
+Os dois métodos espalham o traço por cerca de 2 a 3 vezes mais pixels do que a
+reta sem AA, e são de uma a três ordens de grandeza mais caros
+(Tabela~\ref{tab:aa}):
+\begin{itemize}
+  \item \textbf{SSAA:} a reta na grade fina tem $\approx N L$ subpixels e cada
+        um é dilatado por um disco de $\approx\pi N^2/4$ deslocamentos, o que
+        dá custo $O(L\,N^3)$. Por isso o tempo cresce rapidamente de
+        $2\times2$ para $8\times8$. O custo não depende da inclinação
+        (Tabela~\ref{tab:incl}).
+  \item \textbf{Área:} avalia todos os pixels da caixa envolvente, com custo
+        $O(\Delta x\,\Delta y)$. Para retas horizontais ou verticais isso é
+        quase linear e mais barato que o SSAA $4\times4$. Para retas diagonais
+        o custo é quadrático no comprimento e cerca de 25 vezes maior que o da
+        horizontal (Tabela~\ref{tab:incl}). Uma otimização natural seria
+        percorrer apenas uma faixa de largura $w+2f$ ao redor da reta, como já
+        é feito no círculo, que descarta os pixels fora do anel
+        $[r-w/2-f,\;r+w/2+f]$.
+\end{itemize}
+
+% =====================================================================
+\section{Conclusão}
+% =====================================================================
+
+\begin{itemize}
+  \item \textbf{DDA $\times$ Bresenham:} os resultados são visualmente
+        equivalentes, ambos com erro máximo de meio pixel. Eles diferem só no
+        desempate de casos exatos. Em Python o desempenho é praticamente o
+        mesmo. O Bresenham, por usar apenas inteiros, é a opção natural em hardware e em
+        linguagens compiladas, onde sua vantagem é maior.
+  \item \textbf{Circunferência e \emph{scanline}:} ambos são corretos e
+        eficientes. O preenchimento reproduz a área analítica com erro abaixo
+        de 0,03\%.
+  \item \textbf{Recorte:} os dois algoritmos são equivalentes no resultado. O
+        Cohen--Sutherland é melhor quando predominam os casos triviais, e o
+        Liang--Barsky quando muitos segmentos cruzam a janela.
+  \item \textbf{Antialiasing:} o SSAA é simples e reaproveita o rasterizador
+        base, mas sua qualidade é limitada a $N^2+1$ níveis e o custo cresce
+        rapidamente com $N$. A amostragem por área tem a melhor qualidade e
+        espessura controlável, mas precisa de restrição da região percorrida
+        para ser competitiva em retas diagonais longas.
+\end{itemize}
+
+\end{document}

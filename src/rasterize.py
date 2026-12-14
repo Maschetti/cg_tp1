@@ -1,6 +1,7 @@
 """Algoritmos de rasterizacao: DDA e Bresenham para retas, Bresenham
 para circunferencia. Cada funcao devolve a lista de pixels (x, y)
 inteiros que devem ser acesos."""
+import math
 
 
 def dda_line(x0, y0, x1, y1):
@@ -80,3 +81,39 @@ LINE_ALGORITHMS = {
     "dda": dda_line,
     "bresenham": bresenham_line,
 }
+
+
+def scanline_fill(points):
+    """Preenchimento de poligono por varredura (scanline) com regra par-impar.
+
+    Para cada linha horizontal y (amostrada no centro do pixel, y + 0.5),
+    calcula as intersecoes com as arestas do poligono, ordena-as e pinta os
+    pixels entre cada par de intersecoes (1a-2a, 3a-4a, ...).
+    """
+    n = len(points)
+    if n < 3:
+        return []
+
+    ys = [p[1] for p in points]
+    y_min = int(math.floor(min(ys)))
+    y_max = int(math.ceil(max(ys)))
+
+    pixels = []
+    for y in range(y_min, y_max + 1):
+        yc = y + 0.5
+        xs = []
+        for i in range(n):
+            x0, y0 = points[i]
+            x1, y1 = points[(i + 1) % n]
+            if y0 == y1:
+                continue  # arestas horizontais nao geram intersecao
+            # intervalo semiaberto evita contar o vertice duas vezes
+            if (y0 <= yc < y1) or (y1 <= yc < y0):
+                xs.append(x0 + (yc - y0) * (x1 - x0) / (y1 - y0))
+        xs.sort()
+        for k in range(0, len(xs) - 1, 2):
+            x_start = int(math.ceil(xs[k] - 0.5))
+            x_end = int(math.floor(xs[k + 1] - 0.5))
+            for x in range(x_start, x_end + 1):
+                pixels.append((x, y))
+    return pixels

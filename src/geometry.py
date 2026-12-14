@@ -35,7 +35,7 @@ class Shape:
     """Base para qualquer objeto geometrico composto por vertices."""
 
     kind = "shape"
-    color = (255, 255, 255)
+    color = (0, 0, 0)
 
     def __init__(self, points):
         self.points = [list(p) for p in points]
@@ -62,7 +62,7 @@ class Shape:
 
 class PointShape(Shape):
     kind = "point"
-    color = (255, 200, 60)
+    color = (0, 0, 0)
 
     def hit(self, pos, tol=6):
         return math.hypot(pos[0] - self.points[0][0], pos[1] - self.points[0][1]) <= tol + 3
@@ -70,7 +70,7 @@ class PointShape(Shape):
 
 class LineShape(Shape):
     kind = "line"
-    color = (80, 200, 255)
+    color = (0, 0, 0)
 
     def hit(self, pos, tol=6):
         return _dist_point_segment(pos, self.points[0], self.points[1]) <= tol
@@ -78,7 +78,7 @@ class LineShape(Shape):
 
 class Polygon(Shape):
     kind = "polygon"
-    color = (120, 255, 140)
+    color = (0, 0, 0)
 
     def hit(self, pos, tol=6):
         if _point_in_polygon(pos, self.points):
@@ -98,7 +98,7 @@ class Circle(Shape):
     "na borda" carregado so pra derivar a distancia."""
 
     kind = "circle"
-    color = (255, 140, 220)
+    color = (0, 0, 0)
 
     def __init__(self, center, radius):
         super().__init__([center])

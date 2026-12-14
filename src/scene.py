@@ -5,7 +5,7 @@ import pygame
 
 from .geometry import PointShape, LineShape, Polygon, Circle
 from .transform import apply_matrix, mat_translate, mat_rotate, mat_scale
-from .rasterize import LINE_ALGORITHMS, bresenham_circle
+from .rasterize import LINE_ALGORITHMS, bresenham_circle, scanline_fill
 from .antialiasing import (
     supersample_line,
     supersample_circle,
@@ -24,6 +24,9 @@ MODE_CLIP = "clip"
 AA_NONE = "none"
 AA_SUPERSAMPLING = "supersampling"
 AA_AREA = "area"
+
+CANVAS_BG = (255, 255, 255)   # fundo branco
+FILL_COLOR = (170, 170, 170)  # interior dos poligonos (cinza, para o contorno preto aparecer)
 
 HANDLE_SIZE = 9
 ROTATE_OFFSET = 34
@@ -62,6 +65,9 @@ class Scene:
         self.ssaa_factor = 2       # 2x2, 3x3, 4x4, 6x6, 8x8
         self.area_width = 1.5      # Espessura da linha/borda (0.5 a 5.0 px)
 
+        # Preenchimento de poligonos (scanline)
+        self.fill_polygons = False
+
         # selecao por regiao retangular
         self.select_start = None
         self.select_rect = None
@@ -94,6 +100,9 @@ class Scene:
 
     def set_aa_mode(self, mode):
         self.aa_mode = mode
+
+    def toggle_fill(self):
+        self.fill_polygons = not self.fill_polygons
 
     def adjust_ssaa_factor(self, delta):
         levels = [2, 3, 4, 6, 8]
@@ -142,7 +151,7 @@ class Scene:
             filename = f"cena_{stamp}.png"
 
         export_surf = pygame.Surface((self.canvas_rect.width, self.canvas_rect.height))
-        export_surf.fill((18, 18, 22))
+        export_surf.fill(CANVAS_BG)
 
         old_selected = [s.selected for s in self.shapes]
         old_gizmo = self.gizmo_points
@@ -541,7 +550,7 @@ class Scene:
             b = (result[2], result[3])
         self._draw_line(surface, a, b, color)
 
-    def _draw_grid(self, surface, spacing=24, color=(34, 34, 41)):
+    def _draw_grid(self, surface, spacing=24, color=(215, 215, 215)):
         r = self.canvas_rect
         for gx in range(r.left, r.right, spacing):
             for gy in range(r.top, r.bottom, spacing):
@@ -566,6 +575,11 @@ class Scene:
             elif shape.kind == "polygon":
                 pts = shape.points
                 n = len(pts)
+                if self.fill_polygons:
+                    fill_pixels = scanline_fill(pts)
+                    if self.clip_rect:
+                        fill_pixels = [p for p in fill_pixels if self.clip_rect.collidepoint(p)]
+                    self._plot(surface, fill_pixels, FILL_COLOR)
                 if self.aa_mode != AA_NONE:
                     poly_coverage = {}
                     for i in range(n):
@@ -614,9 +628,9 @@ class Scene:
 
         if self.pending_points:
             for p in self.pending_points:
-                pygame.draw.circle(surface, (255, 255, 255), p, 3)
+                pygame.draw.circle(surface, (0, 0, 0), p, 3)
             if self.mode == MODE_POLYGON and len(self.pending_points) >= 2:
-                pygame.draw.lines(surface, (200, 200, 200), False, self.pending_points, 1)
+                pygame.draw.lines(surface, (120, 120, 120), False, self.pending_points, 1)
 
         if self.select_rect and (self.select_rect.width > 1 or self.select_rect.height > 1):
             pygame.draw.rect(surface, (180, 180, 190), self.select_rect, 1)
