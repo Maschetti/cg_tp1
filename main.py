@@ -1,23 +1,16 @@
-"""TP1 de Computacao Grafica - Transformacoes Geometricas 2D.
-
-Interface controlada por mouse: cliques na area de desenho criam
-pontos/retas/poligonos; no modo "Selecionar", clique escolhe um objeto
-(ou arraste para selecionar por regiao retangular) e a manipulacao das
-transformacoes e feita diretamente sobre o objeto -- arrastar de dentro
-move (translacao), a alca amarela gira (rotacao) e as alcas dos cantos
-escalam, sempre com o fator vindo do proprio gesto do mouse. Reflexao
-X/Y/XY fica em botoes, ja que nao tem um "fator" continuo associado.
-"""
+"""TP1 de Computacao Grafica - Transformacoes Geometricas 2D + Antialiasing."""
 import pygame
 
 from src.scene import (
-    Scene, MODE_POINT, MODE_LINE, MODE_POLYGON, MODE_CIRCLE, MODE_SELECT, MODE_CLIP,
+    Scene,
+    MODE_POINT, MODE_LINE, MODE_POLYGON, MODE_CIRCLE, MODE_SELECT, MODE_CLIP,
+    AA_NONE, AA_SUPERSAMPLING, AA_AREA,
 )
 from src.ui import Button
 from src.transform import mat_reflect
 
-WIDTH, HEIGHT = 1150, 780
-PANEL_WIDTH = 230
+WIDTH, HEIGHT = 1180, 840
+PANEL_WIDTH = 250
 CANVAS_RECT = pygame.Rect(0, 0, WIDTH - PANEL_WIDTH, HEIGHT)
 BG_COLOR = (25, 25, 30)
 PANEL_COLOR = (35, 35, 42)
@@ -25,6 +18,7 @@ PANEL_COLOR = (35, 35, 42)
 
 def build_panel(scene):
     px = CANVAS_RECT.right + 15
+    pw = PANEL_WIDTH - 30
     buttons = []
 
     mode_buttons = [
@@ -35,84 +29,108 @@ def build_panel(scene):
         ("Selecionar / Mover", MODE_SELECT),
         ("Recorte (janela)", MODE_CLIP),
     ]
-    y = 15
+    y = 12
     for label, mode in mode_buttons:
-        btn = Button((px, y, PANEL_WIDTH - 30, 28), label, lambda m=mode: scene.set_mode(m))
+        btn = Button((px, y, pw, 26), label, lambda m=mode: scene.set_mode(m))
         buttons.append(btn)
-        y += 34
+        y += 30
 
-    y += 6
-    finish_btn = Button((px, y, PANEL_WIDTH - 30, 28), "Fechar poligono", scene.finish_polygon)
+    y += 4
+    finish_btn = Button((px, y, pw, 26), "Fechar poligono", scene.finish_polygon)
     buttons.append(finish_btn)
-    y += 40
+    y += 34
 
-    half = (PANEL_WIDTH - 30 - 6) // 2
-    algo_buttons = [
-        ("DDA", "dda"),
-        ("Bresenham", "bresenham"),
-    ]
+    # Algoritmos base de reta
+    half = (pw - 6) // 2
+    algo_buttons = [("DDA", "dda"), ("Bresenham", "bresenham")]
     algo_btn_objs = []
     for i, (label, algo) in enumerate(algo_buttons):
         bx = px + i * (half + 6)
-        btn = Button((bx, y, half, 26), label, lambda a=algo: scene.set_line_algorithm(a))
+        btn = Button((bx, y, half, 25), label, lambda a=algo: scene.set_line_algorithm(a))
         buttons.append(btn)
         algo_btn_objs.append(btn)
-    y += 40
+    y += 34
 
+    # --- Controles de Antialiasing ---
+    aa_modes = [
+        ("Sem Antialiasing", AA_NONE),
+        ("AA: Supersampling", AA_SUPERSAMPLING),
+        ("AA: Amostragem Area", AA_AREA),
+    ]
+    aa_btn_objs = []
+    for label, aa_m in aa_modes:
+        btn = Button((px, y, pw, 25), label, lambda m=aa_m: scene.set_aa_mode(m))
+        buttons.append(btn)
+        aa_btn_objs.append(btn)
+        y += 28
+
+    # Ajuste de parametros de AA (- / +)
+    btn_w = 34
+    label_w = pw - 2 * btn_w - 8
+
+    ssaa_minus = Button((px, y, btn_w, 25), "-", lambda: scene.adjust_ssaa_factor(-1))
+    ssaa_info = Button((px + btn_w + 4, y, label_w, 25), "", lambda: None)
+    ssaa_plus = Button((px + btn_w + label_w + 8, y, btn_w, 25), "+", lambda: scene.adjust_ssaa_factor(1))
+    buttons.extend([ssaa_minus, ssaa_info, ssaa_plus])
+    y += 28
+
+    area_minus = Button((px, y, btn_w, 25), "-", lambda: scene.adjust_area_width(-0.25))
+    area_info = Button((px + btn_w + 4, y, label_w, 25), "", lambda: None)
+    area_plus = Button((px + btn_w + label_w + 8, y, btn_w, 25), "+", lambda: scene.adjust_area_width(0.25))
+    buttons.extend([area_minus, area_info, area_plus])
+    y += 36
+
+    # Algoritmos de Recorte
     clip_algo_buttons = [
         ("Cohen-Sutherland", "cohen_sutherland"),
         ("Liang-Barsky", "liang_barsky"),
     ]
     clip_algo_btn_objs = []
     for label, algo in clip_algo_buttons:
-        btn = Button((px, y, PANEL_WIDTH - 30, 26), label, lambda a=algo: scene.set_clip_algorithm(a))
+        btn = Button((px, y, pw, 25), label, lambda a=algo: scene.set_clip_algorithm(a))
         buttons.append(btn)
         clip_algo_btn_objs.append(btn)
-        y += 32
+        y += 28
 
-    y += 8
-    clear_clip_btn = Button(
-        (px, y, PANEL_WIDTH - 30, 26), "Limpar janela de recorte", scene.clear_clip_window
-    )
+    clear_clip_btn = Button((px, y, pw, 25), "Limpar janela recorte", scene.clear_clip_window)
     buttons.append(clear_clip_btn)
-    y += 46
+    y += 34
 
-    reflect_x_btn = Button(
-        (px, y, PANEL_WIDTH - 30, 26), "Refletir X",
-        lambda: scene.apply_transform_to_selected(lambda cx, cy: mat_reflect("x", cx, cy)),
-    )
-    buttons.append(reflect_x_btn)
-    y += 32
+    # Reflexoes
+    third = (pw - 8) // 3
+    ref_buttons = [
+        ("Ref X", "x"),
+        ("Ref Y", "y"),
+        ("Ref XY", "xy"),
+    ]
+    for i, (label, axis) in enumerate(ref_buttons):
+        bx = px + i * (third + 4)
+        btn = Button(
+            (bx, y, third, 25), label,
+            lambda ax=axis: scene.apply_transform_to_selected(lambda cx, cy: mat_reflect(ax, cx, cy)),
+        )
+        buttons.append(btn)
+    y += 34
 
-    reflect_y_btn = Button(
-        (px, y, PANEL_WIDTH - 30, 26), "Refletir Y",
-        lambda: scene.apply_transform_to_selected(lambda cx, cy: mat_reflect("y", cx, cy)),
-    )
-    buttons.append(reflect_y_btn)
-    y += 32
-
-    reflect_xy_btn = Button(
-        (px, y, PANEL_WIDTH - 30, 26), "Refletir XY",
-        lambda: scene.apply_transform_to_selected(lambda cx, cy: mat_reflect("xy", cx, cy)),
-    )
-    buttons.append(reflect_xy_btn)
-    y += 46
-
-    clear_btn = Button((px, y, PANEL_WIDTH - 30, 26), "Limpar selecao", scene.clear_selection)
+    # Limpeza / Exclusao
+    clear_btn = Button((px, y, pw, 25), "Limpar selecao", scene.clear_selection)
     buttons.append(clear_btn)
-    y += 32
+    y += 28
 
-    delete_btn = Button((px, y, PANEL_WIDTH - 30, 26), "Excluir selecionados", scene.delete_selected)
+    delete_btn = Button((px, y, pw, 25), "Excluir selecionados", scene.delete_selected)
     buttons.append(delete_btn)
-    y += 32
+    y += 28
 
-    clear_all_btn = Button((px, y, PANEL_WIDTH - 30, 26), "Limpar tudo", scene.clear_all)
+    clear_all_btn = Button((px, y, pw, 25), "Limpar tudo", scene.clear_all)
     buttons.append(clear_all_btn)
 
     return (
         buttons,
         mode_buttons,
         list(zip(algo_btn_objs, [a for _, a in algo_buttons])),
+        list(zip(aa_btn_objs, [m for _, m in aa_modes])),
+        ssaa_info,
+        area_info,
         list(zip(clip_algo_btn_objs, [a for _, a in clip_algo_buttons])),
     )
 
@@ -120,12 +138,20 @@ def build_panel(scene):
 def main():
     pygame.init()
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
-    pygame.display.set_caption("CG TP1 - Transformacoes Geometricas 2D")
+    pygame.display.set_caption("CG TP1 - Transformacoes 2D e Antialiasing")
     clock = pygame.time.Clock()
-    font = pygame.font.SysFont("consolas", 14)
+    font = pygame.font.SysFont("consolas", 13)
 
     scene = Scene(CANVAS_RECT)
-    buttons, mode_buttons, algo_buttons, clip_algo_buttons = build_panel(scene)
+    (
+        buttons,
+        mode_buttons,
+        algo_buttons,
+        aa_buttons,
+        ssaa_info,
+        area_info,
+        clip_algo_buttons,
+    ) = build_panel(scene)
 
     running = True
     while running:
@@ -148,12 +174,17 @@ def main():
                 elif event.type == pygame.MOUSEMOTION:
                     scene.handle_mouse_motion(event.pos)
 
-        for btn, (label, mode) in zip(buttons[: len(mode_buttons)], mode_buttons):
+        for btn, (_, mode) in zip(buttons[: len(mode_buttons)], mode_buttons):
             btn.active = scene.mode == mode
         for btn, algo in algo_buttons:
             btn.active = scene.line_algorithm == algo
+        for btn, aa_m in aa_buttons:
+            btn.active = scene.aa_mode == aa_m
         for btn, algo in clip_algo_buttons:
             btn.active = scene.clip_algorithm == algo
+
+        ssaa_info.label = f"Grade: {scene.ssaa_factor}x{scene.ssaa_factor}"
+        area_info.label = f"Espess.: {scene.area_width:.2f}px"
 
         screen.fill(BG_COLOR)
         pygame.draw.rect(screen, (18, 18, 22), CANVAS_RECT)
@@ -163,7 +194,12 @@ def main():
         for btn in buttons:
             btn.draw(screen, font)
 
-        hint = f"Algoritmo de reta ativo: {scene.line_algorithm.upper()}"
+        aa_desc = {
+            AA_NONE: "OFF",
+            AA_SUPERSAMPLING: f"SUPERSAMPLING ({scene.ssaa_factor}x{scene.ssaa_factor})",
+            AA_AREA: f"AMOSTRAGEM POR AREA (esp={scene.area_width:.2f}px)",
+        }[scene.aa_mode]
+        hint = f"Reta: {scene.line_algorithm.upper()} | Antialiasing: {aa_desc}"
         hint_surf = font.render(hint, True, (150, 150, 150))
         screen.blit(hint_surf, (10, HEIGHT - 20))
 

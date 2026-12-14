@@ -1,19 +1,16 @@
-"""Gerencia os objetos da area de desenho: criacao via clique, selecao
-(clique simples ou regiao retangular) e manipulacao direta (arrastar
-para mover, alca de rotacao e alcas de escala nos cantos).
-
-O gizmo (caixa + alcas) e tratado como um conjunto de pontos que sofre
-exatamente a mesma transformacao aplicada aos objetos selecionados, de
-modo que ele acompanha rigidamente a rotacao/translacao/escala do
-objeto -- nao e recalculado como bounding box a cada frame, senao a
-alca de rotacao "descolaria" do objeto enquanto ele gira."""
+"""Gerencia os objetos da area de desenho, transformacoes e renderizacao com Antialiasing."""
 import math
-
 import pygame
 
 from .geometry import PointShape, LineShape, Polygon, Circle
 from .transform import apply_matrix, mat_translate, mat_rotate, mat_scale
 from .rasterize import LINE_ALGORITHMS, bresenham_circle
+from .antialiasing import (
+    supersample_line,
+    supersample_circle,
+    area_sample_line,
+    area_sample_circle,
+)
 from .clip import CLIP_ALGORITHMS
 
 MODE_POINT = "point"
@@ -22,6 +19,10 @@ MODE_POLYGON = "polygon"
 MODE_CIRCLE = "circle"
 MODE_SELECT = "select"
 MODE_CLIP = "clip"
+
+AA_NONE = "none"
+AA_SUPERSAMPLING = "supersampling"
+AA_AREA = "area"
 
 HANDLE_SIZE = 9
 ROTATE_OFFSET = 34
@@ -42,9 +43,7 @@ MODE_DESCRIPTIONS = {
     ),
     MODE_CLIP: (
         "Recorte: arraste para definir a janela. Retas/poligonos sao "
-        "recortados ao vivo ao desenhar -- a forma continua inteira "
-        "por baixo, entao ainda da pra mover/selecionar normalmente, "
-        "e limpar a janela mostra tudo de novo no tamanho original."
+        "recortados ao vivo sem perder a geometria original."
     ),
 }
 
@@ -57,24 +56,29 @@ class Scene:
         self.pending_points = []
         self.line_algorithm = "bresenham"
 
+        # Configuracoes de Antialiasing
+        self.aa_mode = AA_NONE
+        self.ssaa_factor = 2       # 2x2, 3x3, 4x4, 8x8
+        self.area_width = 1.5      # Espessura da linha/borda (0.5 a 4.0 px)
+
         # selecao por regiao retangular
         self.select_start = None
         self.select_rect = None
 
-        # janela de recorte (retangulo) e algoritmo escolhido
+        # janela de recorte
         self.clip_algorithm = "cohen_sutherland"
         self.clip_start = None
         self.clip_rect = None
 
-        # gizmo: pontos rigidos que acompanham a selecao (None = precisa recalcular)
+        # gizmo
         self.gizmo_points = None
 
         # estado do arraste ativo
-        self.drag_mode = None  # None | 'move' | 'rotate' | 'tl'/'tr'/'br'/'bl'
+        self.drag_mode = None
         self.drag_pivot = None
         self.drag_start_pos = None
-        self.drag_snapshot = None  # {id(shape): [[x,y],...]}
-        self.drag_gizmo_snapshot = None  # {'tl': [x,y], ...}
+        self.drag_snapshot = None
+        self.drag_gizmo_snapshot = None
         self.status_text = ""
         self.mouse_pos = None
 
@@ -84,6 +88,21 @@ class Scene:
 
     def set_line_algorithm(self, name):
         self.line_algorithm = name
+
+    def set_aa_mode(self, mode):
+        self.aa_mode = mode
+
+    def adjust_ssaa_factor(self, delta):
+        levels = [2, 3, 4, 6, 8]
+        if self.ssaa_factor not in levels:
+            self.ssaa_factor = 2
+            return
+        idx = levels.index(self.ssaa_factor)
+        new_idx = max(0, min(len(levels) - 1, idx + delta))
+        self.ssaa_factor = levels[new_idx]
+
+    def adjust_area_width(self, delta):
+        self.area_width = round(max(0.5, min(5.0, self.area_width + delta)), 1)
 
     def set_clip_algorithm(self, name):
         self.clip_algorithm = name
@@ -96,7 +115,6 @@ class Scene:
         return self.canvas_rect.collidepoint(pos)
 
     def _clamp(self, pos):
-        """Limita uma posicao aos limites da area de desenho (janela)."""
         x = max(self.canvas_rect.left, min(self.canvas_rect.right - 1, pos[0]))
         y = max(self.canvas_rect.top, min(self.canvas_rect.bottom - 1, pos[1]))
         return (x, y)
@@ -110,7 +128,7 @@ class Scene:
         self.pending_points = []
 
     # ------------------------------------------------------------------
-    # Selecao
+    # Selecao e Gizmo (inalterados)
     # ------------------------------------------------------------------
     def selected_shapes(self):
         return [s for s in self.shapes if s.selected]
@@ -147,9 +165,6 @@ class Scene:
         return None
 
     def selection_bbox(self, pad=GIZMO_PAD):
-        """Usa shape.bbox() (nao os pontos crus) para que formas como o
-        Circulo -- cujos pontos sao [centro, ponto_da_borda] -- tenham a
-        caixa e o pivo calculados sobre a extensao real do objeto."""
         selected = self.selected_shapes()
         if not selected:
             return None
@@ -170,7 +185,6 @@ class Scene:
         return (x0 + x1) / 2, (y0 + y1) / 2
 
     def get_selection_info(self):
-        """Linhas de texto descrevendo o(s) objeto(s) selecionado(s)."""
         selected = self.selected_shapes()
         if not selected:
             return []
@@ -207,7 +221,6 @@ class Scene:
         }
 
     def gizmo_handles(self):
-        """Retorna {'tl':(x,y), 'tr':.., 'br':.., 'bl':.., 'rotate':(x,y)}."""
         if not self.selected_shapes():
             self.gizmo_points = None
             return None
@@ -227,10 +240,9 @@ class Scene:
         return None
 
     # ------------------------------------------------------------------
-    # Eventos de mouse
+    # Eventos de mouse (inalterados)
     # ------------------------------------------------------------------
     def handle_mouse_down(self, pos, button):
-        # limpa qualquer estado de arraste/selecao residual antes de comecar algo novo
         self.select_start = None
         self.select_rect = None
         self.clip_start = None
@@ -367,8 +379,6 @@ class Scene:
             )
 
     def _apply_from_snapshot(self, matrix):
-        # so uma escala (arrasto de canto) muda o tamanho de um circulo;
-        # mover/girar sao isometrias, o raio fica igual.
         scale_factor = None
         if self.drag_mode in CORNER_NAMES:
             scale_factor = math.sqrt(abs(matrix[0][0] * matrix[1][1]))
@@ -414,11 +424,7 @@ class Scene:
                 self.clip_rect = None
             self.clip_start = None
 
-    # ------------------------------------------------------------------
-    # Transformacoes discretas (sem gesto de arrastar natural)
-    # ------------------------------------------------------------------
     def apply_transform_to_selected(self, matrix_fn):
-        """matrix_fn(cx, cy) -> matriz 3x3; pivo = centro da caixa da selecao."""
         selected = self.selected_shapes()
         if not selected:
             return
@@ -436,7 +442,7 @@ class Scene:
             self.gizmo_points = {k: p for k, p in zip(keys, new_pts)}
 
     # ------------------------------------------------------------------
-    # Desenho
+    # Desenho e Rasterizacao com Antialiasing
     # ------------------------------------------------------------------
     def _plot(self, surface, points, color):
         canvas = self.canvas_rect
@@ -444,17 +450,54 @@ class Scene:
             if canvas.collidepoint(x, y):
                 surface.set_at((int(x), int(y)), color)
 
+    def _plot_aa(self, surface, weighted_points, color):
+        """Aplica alpha blending para tuplas (x, y, alpha) sobre o surface."""
+        canvas = self.canvas_rect
+        r_fg, g_fg, b_fg = color[:3]
+        for x, y, alpha in weighted_points:
+            ix, iy = int(x), int(y)
+            if not canvas.collidepoint(ix, iy) or alpha <= 0.0:
+                continue
+            if alpha >= 0.999:
+                surface.set_at((ix, iy), (r_fg, g_fg, b_fg))
+            else:
+                bg = surface.get_at((ix, iy))
+                inv = 1.0 - alpha
+                r = int(r_fg * alpha + bg.r * inv)
+                g = int(g_fg * alpha + bg.g * inv)
+                b = int(b_fg * alpha + bg.b * inv)
+                surface.set_at((ix, iy), (r, g, b))
+
     def _draw_line(self, surface, a, b, color):
-        algo = LINE_ALGORITHMS[self.line_algorithm]
-        self._plot(surface, algo(a[0], a[1], b[0], b[1]), color)
+        if self.aa_mode == AA_SUPERSAMPLING:
+            pts = supersample_line(
+                a[0], a[1], b[0], b[1],
+                factor=self.ssaa_factor,
+                base_algo=self.line_algorithm,
+            )
+            self._plot_aa(surface, pts, color)
+        elif self.aa_mode == AA_AREA:
+            pts = area_sample_line(
+                a[0], a[1], b[0], b[1],
+                line_width=self.area_width,
+            )
+            self._plot_aa(surface, pts, color)
+        else:
+            algo = LINE_ALGORITHMS[self.line_algorithm]
+            self._plot(surface, algo(a[0], a[1], b[0], b[1]), color)
+
+    def _draw_circle(self, surface, center, radius, color):
+        cx, cy = center
+        if self.aa_mode == AA_SUPERSAMPLING:
+            pts = supersample_circle(cx, cy, radius, factor=self.ssaa_factor)
+            self._plot_aa(surface, pts, color)
+        elif self.aa_mode == AA_AREA:
+            pts = area_sample_circle(cx, cy, radius, line_width=self.area_width)
+            self._plot_aa(surface, pts, color)
+        else:
+            self._plot(surface, bresenham_circle(cx, cy, radius), color)
 
     def _draw_segment(self, surface, a, b, color):
-        """Desenha uma aresta/reta -- se houver uma janela de recorte
-        ativa, primeiro recorta o segmento contra ela (Cohen-Sutherland
-        ou Liang-Barsky, ao vivo, sem alterar os pontos originais da
-        forma) e so desenha a parte visivel. Como o recorte e so um
-        efeito de renderizacao, mover a forma ou limpar a janela nunca
-        perde geometria -- o objeto sempre guarda seu tamanho real."""
         if self.clip_rect:
             clip_fn = CLIP_ALGORITHMS[self.clip_algorithm]
             xmin, ymin = self.clip_rect.left, self.clip_rect.top
@@ -480,20 +523,62 @@ class Scene:
             if shape.kind == "point":
                 if self.clip_rect and not self.clip_rect.collidepoint(shape.points[0]):
                     continue
-                pygame.draw.circle(surface, color, shape.points[0], 4)
+                if self.aa_mode != AA_NONE:
+                    # Ponto suavizado via amostragem por area
+                    pts = area_sample_circle(shape.points[0][0], shape.points[0][1], 2.0, line_width=2.5)
+                    self._plot_aa(surface, pts, color)
+                else:
+                    pygame.draw.circle(surface, color, shape.points[0], 4)
             elif shape.kind == "line":
                 self._draw_segment(surface, shape.points[0], shape.points[1], color)
             elif shape.kind == "polygon":
                 pts = shape.points
                 n = len(pts)
-                for i in range(n):
-                    self._draw_segment(surface, pts[i], pts[(i + 1) % n], color)
+                # Acumula cobertura maxima por pixel para evitar soma dupla nos vertices
+                if self.aa_mode != AA_NONE:
+                    poly_coverage = {}
+                    for i in range(n):
+                        a, b = pts[i], pts[(i + 1) % n]
+                        if self.clip_rect:
+                            clip_fn = CLIP_ALGORITHMS[self.clip_algorithm]
+                            res = clip_fn(
+                                a[0], a[1], b[0], b[1],
+                                self.clip_rect.left, self.clip_rect.top,
+                                self.clip_rect.right, self.clip_rect.bottom,
+                            )
+                            if res is None:
+                                continue
+                            a, b = (res[0], res[1]), (res[2], res[3])
+
+                        if self.aa_mode == AA_SUPERSAMPLING:
+                            seg_pts = supersample_line(
+                                a[0], a[1], b[0], b[1],
+                                factor=self.ssaa_factor,
+                                base_algo=self.line_algorithm,
+                            )
+                        else:
+                            seg_pts = area_sample_line(
+                                a[0], a[1], b[0], b[1],
+                                line_width=self.area_width,
+                            )
+                        for px, py, alpha in seg_pts:
+                            if alpha > poly_coverage.get((px, py), 0.0):
+                                poly_coverage[(px, py)] = alpha
+                    self._plot_aa(
+                        surface,
+                        [(px, py, al) for (px, py), al in poly_coverage.items()],
+                        color,
+                    )
+                else:
+                    for i in range(n):
+                        self._draw_segment(surface, pts[i], pts[(i + 1) % n], color)
+
                 for p in pts:
                     if self.clip_rect and not self.clip_rect.collidepoint(p):
                         continue
                     pygame.draw.circle(surface, color, p, 3)
             elif shape.kind == "circle":
-                self._plot(surface, bresenham_circle(*shape.center(), shape.radius), color)
+                self._draw_circle(surface, shape.center(), shape.radius, color)
                 pygame.draw.circle(surface, color, [round(c) for c in shape.center()], 2)
 
         if self.pending_points:
@@ -501,8 +586,6 @@ class Scene:
                 pygame.draw.circle(surface, (255, 255, 255), p, 3)
             if self.mode == MODE_POLYGON and len(self.pending_points) >= 2:
                 pygame.draw.lines(surface, (200, 200, 200), False, self.pending_points, 1)
-            elif self.mode == MODE_CIRCLE and len(self.pending_points) == 1:
-                pass
 
         if self.select_rect and (self.select_rect.width > 1 or self.select_rect.height > 1):
             pygame.draw.rect(surface, (180, 180, 190), self.select_rect, 1)
@@ -518,7 +601,6 @@ class Scene:
 
     @staticmethod
     def _wrap_text(font, text, max_width):
-        """Quebra o texto em varias linhas para caber em max_width pixels."""
         words = text.split(" ")
         lines = []
         current = ""
@@ -534,11 +616,6 @@ class Scene:
         return lines
 
     def _draw_text_box(self, surface, lines_colors, anchor_pos, align="left", max_width=None):
-        """lines_colors: lista de (texto, cor). anchor_pos: canto onde a
-        caixa deve ficar. align='left' ancora pelo topo-esquerda,
-        'right' ancora pelo topo-direita (a caixa cresce para a esquerda).
-        max_width, se informado, quebra linhas longas em varias linhas
-        para nao estourar a largura da area de desenho."""
         if not lines_colors:
             return
         pad = 6
